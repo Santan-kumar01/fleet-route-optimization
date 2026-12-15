@@ -38,7 +38,6 @@ class Vehicle(Base):
 
     id: Mapped[int] = mapped_column(
         primary_key=True,
-        index=True,
     )
 
     registration_number: Mapped[str] = mapped_column(
