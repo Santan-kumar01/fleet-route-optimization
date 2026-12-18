@@ -1,11 +1,13 @@
+
 fastapi
 uvicorn[standard]
 sqlalchemy[asyncio]
 asyncpg
 pydantic-settings
 python-jose[cryptography]
-passlib[bcrypt]
+pwdlib[argon2]
 alembic
 pytest
 pytest-asyncio
 httpx
+python-multipart
