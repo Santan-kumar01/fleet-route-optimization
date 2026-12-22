@@ -13,7 +13,7 @@ from sqlalchemy import (
     String,
     func,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.models.base import Base
 
@@ -63,6 +63,16 @@ class Shipment(Base):
         index=True,
     )
 
+    route_id: Mapped[int | None] = mapped_column(
+        ForeignKey("routes.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+
+    route: Mapped["Route | None"] = relationship(
+        back_populates="shipments",
+    )
+
     status: Mapped[ShipmentStatus] = mapped_column(
         SQLAlchemyEnum(
             ShipmentStatus,
@@ -83,3 +93,4 @@ class Shipment(Base):
         nullable=False,
         server_default=func.now(),
     )
+
