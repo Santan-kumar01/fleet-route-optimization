@@ -8,6 +8,8 @@ from src.models import (
     VehicleStatus,
     Shipment,
     ShipmentStatus,
+    Route,
+    RouteStatus,
 )
 
 
@@ -140,3 +142,63 @@ def test_all_models_registered_in_metadata():
     assert "users" in Base.metadata.tables
     assert "vehicles" in Base.metadata.tables
     assert "shipments" in Base.metadata.tables
+
+
+def test_route_model_table_structure():
+    assert Route.__tablename__ == "routes"
+
+    expected_columns = [
+        "origin_latitude",
+        "origin_longitude",
+        "destination_latitude",
+        "destination_longitude",
+        "distance_km",
+        "assigned_vehicle_id",
+        "assigned_driver_id",
+        "status",
+    ]
+
+    for column in expected_columns:
+        assert column in Route.__table__.columns
+
+
+def test_route_status_values():
+    assert RouteStatus.PLANNED.value == "planned"
+    assert RouteStatus.IN_PROGRESS.value == "in_progress"
+    assert RouteStatus.COMPLETED.value == "completed"
+    assert RouteStatus.CANCELLED.value == "cancelled"
+
+
+def test_route_shipment_foreign_key():
+    foreign_keys = Shipment.__table__.c.route_id.foreign_keys
+
+    foreign_key = next(iter(foreign_keys))
+
+    assert foreign_key.target_fullname == "routes.id"
+    assert foreign_key.ondelete == "SET NULL"
+
+
+def test_route_shipment_relationship():
+    configure_mappers()
+
+    route = Route(
+        origin_latitude=22.5726,
+        origin_longitude=88.3639,
+        destination_latitude=28.6139,
+        destination_longitude=77.2090,
+        distance_km=1300,
+    )
+
+    shipment = Shipment(
+        pickup_location="Kolkata",
+        delivery_location="Delhi",
+        weight_kg=100,
+        route=route,
+    )
+
+    assert shipment.route is route
+    assert shipment in route.shipments
+
+
+def test_route_registered_in_metadata():
+    assert "routes" in Base.metadata.tables
