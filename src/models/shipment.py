@@ -32,6 +32,32 @@ class Shipment(Base):
             "weight_kg > 0",
             name="ck_shipments_positive_weight",
         ),
+        CheckConstraint(
+            "pickup_latitude >= -90 AND pickup_latitude <= 90",
+            name="ck_shipments_pickup_latitude_range",
+        ),
+        CheckConstraint(
+            "pickup_longitude >= -180 AND pickup_longitude <= 180",
+            name="ck_shipments_pickup_longitude_range",
+        ),
+        CheckConstraint(
+            "delivery_latitude >= -90 AND delivery_latitude <= 90",
+            name="ck_shipments_delivery_latitude_range",
+        ),
+        CheckConstraint(
+            "delivery_longitude >= -180 AND delivery_longitude <= 180",
+            name="ck_shipments_delivery_longitude_range",
+        ),
+        CheckConstraint(
+            "(pickup_latitude IS NULL AND pickup_longitude IS NULL) OR "
+            "(pickup_latitude IS NOT NULL AND pickup_longitude IS NOT NULL)",
+            name="ck_shipments_pickup_coordinates_pair",
+        ),
+        CheckConstraint(
+            "(delivery_latitude IS NULL AND delivery_longitude IS NULL) OR "
+            "(delivery_latitude IS NOT NULL AND delivery_longitude IS NOT NULL)",
+            name="ck_shipments_delivery_coordinates_pair",
+        ),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -44,6 +70,26 @@ class Shipment(Base):
     delivery_location: Mapped[str] = mapped_column(
         String(255),
         nullable=False,
+    )
+
+    pickup_latitude: Mapped[Decimal | None] = mapped_column(
+        Numeric(9, 6),
+        nullable=True,
+    )
+
+    pickup_longitude: Mapped[Decimal | None] = mapped_column(
+        Numeric(9, 6),
+        nullable=True,
+    )
+
+    delivery_latitude: Mapped[Decimal | None] = mapped_column(
+        Numeric(9, 6),
+        nullable=True,
+    )
+
+    delivery_longitude: Mapped[Decimal | None] = mapped_column(
+        Numeric(9, 6),
+        nullable=True,
     )
 
     weight_kg: Mapped[Decimal] = mapped_column(
