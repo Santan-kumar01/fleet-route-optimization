@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -265,3 +265,67 @@ def test_shipment_weight_cannot_exceed_vehicle_capacity(app):
     assert "exceeds vehicle capacity" in response.json()["detail"]
     session.commit.assert_not_awaited()
 
+
+
+def test_admin_can_create_shipment_with_gps_coordinates(app):
+    session = create_mock_session()
+
+    async def refresh_shipment(shipment):
+        shipment.id = 1
+        shipment.created_at = datetime.now(timezone.utc)
+
+    session.refresh.side_effect = refresh_shipment
+    override_dependencies(app, session)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/shipments",
+            json={
+                "pickup_location": "Kolkata",
+                "delivery_location": "Delhi",
+                "weight_kg": "250.00",
+                "pickup_latitude": "22.5726",
+                "pickup_longitude": "88.3639",
+                "delivery_latitude": "28.6139",
+                "delivery_longitude": "77.2090",
+            },
+        )
+
+    assert response.status_code == 201
+    data = response.json()
+    assert data["pickup_latitude"] == "22.5726"
+    assert data["pickup_longitude"] == "88.3639"
+    assert data["delivery_latitude"] == "28.6139"
+    assert data["delivery_longitude"] == "77.2090"
+    session.add.assert_called_once()
+    session.commit.assert_awaited_once()
+
+
+def test_admin_can_update_shipment_gps_coordinates(app):
+    session = create_mock_session()
+    shipment = create_test_shipment()
+    session.get.return_value = shipment
+
+    driver_result = MagicMock()
+    driver_result.scalar_one_or_none.return_value = create_test_user(
+        UserRole.DRIVER,
+        user_id=1,
+    )
+    session.execute.return_value = driver_result
+
+    override_dependencies(app, session)
+
+    with TestClient(app) as client:
+        response = client.patch(
+            "/api/v1/shipments/1",
+            json={
+                "pickup_latitude": "22.6000",
+                "pickup_longitude": "88.4000",
+            },
+        )
+
+    assert response.status_code == 200
+    data = response.json()
+    assert data["pickup_latitude"] == "22.6000"
+    assert data["pickup_longitude"] == "88.4000"
+    session.commit.assert_awaited_once()
