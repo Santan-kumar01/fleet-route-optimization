@@ -16,6 +16,11 @@ from src.schemas.shipment import (
     ShipmentUpdate,
 )
 
+from src.services.assignment_validator import (
+    AssignmentValidationError,
+    validate_driver,
+)
+
 router = APIRouter(
     prefix="/shipments",
     tags=["Shipments"],
@@ -38,20 +43,13 @@ async def validate_assignment(
     """Validate vehicle capacity, availability and driver assignment."""
 
     if driver_id is not None:
-        result = await session.execute(
-            select(User).where(
-                User.id == driver_id,
-                User.role == UserRole.DRIVER,
-                User.is_active.is_(True),
-            )
-        )
-
-        if result.scalar_one_or_none() is None:
+        try:
+            await validate_driver(session, driver_id)
+        except AssignmentValidationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Assigned driver does not exist or is not an active driver",
-            )
-
+            ) from exc
     if vehicle_id is None:
         return
 
