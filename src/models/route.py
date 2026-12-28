@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
@@ -93,6 +93,12 @@ class Route(Base):
 
     shipments: Mapped[list["Shipment"]] = relationship(
         back_populates="route",
+        passive_deletes=True,
+    )
+
+    stops: Mapped[list["RouteStop"]] = relationship(
+        back_populates="route",
+        cascade="all, delete-orphan",
         passive_deletes=True,
     )
 

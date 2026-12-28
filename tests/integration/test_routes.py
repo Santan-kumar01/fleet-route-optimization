@@ -183,3 +183,216 @@ def test_invalid_route_status_transition_is_rejected():
 
     assert response.status_code == 409
     session.commit.assert_not_awaited()
+
+def test_admin_can_optimize_and_assign_route(monkeypatch):
+    from types import SimpleNamespace
+
+    from src.api.v1 import routes as routes_api
+    from src.models.vehicle import VehicleStatus
+    from src.services.route_planner import (
+        OptimizedStop,
+        RoutePlan,
+    )
+
+    app = create_application()
+    session = create_mock_session()
+
+    driver = create_test_user(
+        role=UserRole.DRIVER,
+        user_id=2,
+    )
+
+    vehicle = SimpleNamespace(
+        id=10,
+        capacity_kg=Decimal("100"),
+        assigned_driver_id=None,
+        status=VehicleStatus.AVAILABLE,
+    )
+
+    shipment = SimpleNamespace(
+        id=20,
+        pickup_latitude=Decimal("22.572600"),
+        pickup_longitude=Decimal("88.363900"),
+        delivery_latitude=Decimal("28.613900"),
+        delivery_longitude=Decimal("77.209000"),
+        weight_kg=Decimal("10"),
+        route_id=None,
+        assigned_vehicle_id=None,
+        assigned_driver_id=None,
+    )
+
+    plan = RoutePlan(
+        stops=(
+            OptimizedStop(
+                sequence=1,
+                shipment_id=20,
+                stop_type="pickup",
+                latitude=Decimal("22.572600"),
+                longitude=Decimal("88.363900"),
+                distance_from_previous_km=Decimal("1.20"),
+            ),
+            OptimizedStop(
+                sequence=2,
+                shipment_id=20,
+                stop_type="delivery",
+                latitude=Decimal("28.613900"),
+                longitude=Decimal("77.209000"),
+                distance_from_previous_km=Decimal("24.30"),
+            ),
+        ),
+        total_distance_km=Decimal("25.50"),
+        max_load_kg=Decimal("10"),
+    )
+
+    async def mock_validate_driver(session_arg, driver_id):
+        return driver
+
+    async def mock_validate_vehicle(
+        session_arg,
+        vehicle_id,
+        driver_id,
+    ):
+        return vehicle
+
+    async def mock_validate_shipments(
+        session_arg,
+        shipment_ids,
+    ):
+        return [shipment]
+
+    monkeypatch.setattr(
+        routes_api,
+        "validate_driver",
+        mock_validate_driver,
+    )
+    monkeypatch.setattr(
+        routes_api,
+        "validate_vehicle",
+        mock_validate_vehicle,
+    )
+    monkeypatch.setattr(
+        routes_api,
+        "validate_shipments",
+        mock_validate_shipments,
+    )
+    monkeypatch.setattr(
+        routes_api,
+        "optimize_shipment_stops",
+        lambda **kwargs: plan,
+    )
+
+    def add_object(instance):
+        if isinstance(instance, Route):
+            instance.id = 101
+
+    session.add.side_effect = add_object
+
+    async def refresh_object(instance):
+        instance.created_at = datetime.now(timezone.utc)
+
+    session.refresh.side_effect = refresh_object
+
+    override_dependencies(app, session)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/routes/optimize",
+            json={
+                "origin_latitude": "22.572600",
+                "origin_longitude": "88.363900",
+                "destination_latitude": "28.613900",
+                "destination_longitude": "77.209000",
+                "vehicle_id": 10,
+                "driver_id": 2,
+                "shipment_ids": [20],
+            },
+        )
+
+    assert response.status_code == 201
+
+    data = response.json()
+
+    assert data["route"]["id"] == 101
+    assert data["route"]["status"] == "planned"
+    assert len(data["stops"]) == 2
+    assert data["stops"][0]["stop_type"] == "pickup"
+    assert data["stops"][1]["stop_type"] == "delivery"
+    assert data["total_distance_km"] == "25.50"
+
+    assert shipment.route_id == 101
+    assert shipment.assigned_vehicle_id == 10
+    assert shipment.assigned_driver_id == 2
+
+    assert vehicle.status == VehicleStatus.ASSIGNED
+    assert vehicle.assigned_driver_id == 2
+
+    session.commit.assert_awaited_once()
+    session.flush.assert_awaited_once()
+
+def test_driver_cannot_optimize_route():
+    app = create_application()
+    session = create_mock_session()
+
+    override_dependencies(
+        app,
+        session,
+        role=UserRole.DRIVER,
+        user_id=2,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/routes/optimize",
+            json={
+                "origin_latitude": "22.572600",
+                "origin_longitude": "88.363900",
+                "destination_latitude": "28.613900",
+                "destination_longitude": "77.209000",
+                "vehicle_id": 10,
+                "driver_id": 2,
+                "shipment_ids": [20],
+            },
+        )
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == (
+        "Only admins and dispatchers can optimize routes."
+    )
+    session.commit.assert_not_awaited()
+
+def test_optimize_route_rolls_back_on_driver_validation_error(monkeypatch):
+    from src.api.v1 import routes as routes_api
+    from src.services.assignment_validator import AssignmentValidationError
+
+    app = create_application()
+    session = create_mock_session()
+
+    async def reject_driver(session_arg, driver_id):
+        raise AssignmentValidationError("Driver is not available.")
+
+    monkeypatch.setattr(
+        routes_api,
+        "validate_driver",
+        reject_driver,
+    )
+
+    override_dependencies(app, session)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/routes/optimize",
+            json={
+                "origin_latitude": "22.572600",
+                "origin_longitude": "88.363900",
+                "destination_latitude": "28.613900",
+                "destination_longitude": "77.209000",
+                "vehicle_id": 10,
+                "driver_id": 2,
+                "shipment_ids": [20],
+            },
+        )
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == "Driver is not available."
+    session.rollback.assert_awaited_once()
+    session.commit.assert_not_awaited()

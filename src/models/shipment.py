@@ -119,6 +119,11 @@ class Shipment(Base):
         back_populates="shipments",
     )
 
+    route_stops: Mapped[list["RouteStop"]] = relationship(
+        back_populates="shipment",
+        passive_deletes=True,
+    )
+
     status: Mapped[ShipmentStatus] = mapped_column(
         SQLAlchemyEnum(
             ShipmentStatus,

@@ -1,7 +1,8 @@
 ﻿from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.models.route import RouteStatus
 
@@ -93,3 +94,42 @@ class RouteResponse(BaseModel):
     assigned_driver_id: int | None
     status: RouteStatus
     created_at: datetime
+
+class RouteOptimizationRequest(BaseModel):
+    """Schema for requesting an optimized shipment route."""
+
+    origin_latitude: Decimal = Field(ge=-90, le=90, max_digits=9, decimal_places=6)
+    origin_longitude: Decimal = Field(ge=-180, le=180, max_digits=9, decimal_places=6)
+    destination_latitude: Decimal = Field(ge=-90, le=90, max_digits=9, decimal_places=6)
+    destination_longitude: Decimal = Field(ge=-180, le=180, max_digits=9, decimal_places=6)
+    vehicle_id: int = Field(gt=0)
+    driver_id: int = Field(gt=0)
+    shipment_ids: list[int] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_shipment_ids(self):
+        if any(shipment_id <= 0 for shipment_id in self.shipment_ids):
+            raise ValueError("Shipment IDs must be positive.")
+        if len(self.shipment_ids) != len(set(self.shipment_ids)):
+            raise ValueError("Duplicate shipment IDs are not allowed.")
+        return self
+
+
+class OptimizedStopResponse(BaseModel):
+    """Schema for one optimized route stop."""
+
+    sequence: int = Field(gt=0)
+    shipment_id: int = Field(gt=0)
+    stop_type: Literal["pickup", "delivery"]
+    latitude: Decimal
+    longitude: Decimal
+    distance_from_previous_km: Decimal
+
+
+class RouteOptimizationResponse(BaseModel):
+    """Schema for returning an optimized route."""
+
+    route: RouteResponse
+    stops: list[OptimizedStopResponse]
+    total_distance_km: Decimal
+    max_load_kg: Decimal
