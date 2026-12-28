@@ -1,8 +1,9 @@
-﻿from src.models.base import Base
+from src.models.base import Base
 from src.models.user import User, UserRole
 from src.models.vehicle import Vehicle, VehicleStatus
 from src.models.shipment import Shipment, ShipmentStatus
 from src.models.route import Route, RouteStatus
+from src.models.route_stop import RouteStop
 
 __all__ = [
     "Base",
@@ -14,4 +15,5 @@ __all__ = [
     "ShipmentStatus",
     "Route",
     "RouteStatus",
+    "RouteStop",
 ]

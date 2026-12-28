@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.dependencies import get_current_user, require_roles
 from src.core.database import get_db_session
 from src.models.route import Route, RouteStatus
+from src.models.route_stop import RouteStop
 from src.models.user import User, UserRole
 from src.models.vehicle import Vehicle, VehicleStatus
 from src.schemas.route import (
@@ -15,13 +16,23 @@ from src.schemas.route import (
     RouteResponse,
     RouteStatusUpdate,
     RouteUpdate,
+    RouteOptimizationRequest,
+    RouteOptimizationResponse,
+    OptimizedStopResponse,
 )
 from src.services.route_optimizer import calculate_distance_km
+from src.services.route_planner import (
+    ShipmentStopInput,
+    optimize_shipment_stops,
+)
 
 
 from src.services.assignment_validator import (
     AssignmentValidationError,
     validate_driver,
+    validate_vehicle,
+    validate_shipments,
+    validate_route_capacity,
 )
 
 router = APIRouter(
@@ -325,3 +336,141 @@ async def update_route_status(
     await session.refresh(route)
 
     return route
+
+@router.post(
+    "/optimize",
+    response_model=RouteOptimizationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def optimize_and_assign_route(
+    request: RouteOptimizationRequest,
+    session: DatabaseSession,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> RouteOptimizationResponse:
+    """Optimize shipment stops and assign them to a driver and vehicle."""
+
+    if current_user.role not in (UserRole.ADMIN, UserRole.DISPATCHER):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only admins and dispatchers can optimize routes.",
+        )
+
+    try:
+        driver = await validate_driver(session, request.driver_id)
+
+        vehicle = await validate_vehicle(
+            session,
+            request.vehicle_id,
+            request.driver_id,
+        )
+
+        shipments = await validate_shipments(
+            session,
+            request.shipment_ids,
+        )
+
+        shipment_inputs = [
+            ShipmentStopInput(
+                shipment_id=shipment.id,
+                pickup_latitude=shipment.pickup_latitude,
+                pickup_longitude=shipment.pickup_longitude,
+                delivery_latitude=shipment.delivery_latitude,
+                delivery_longitude=shipment.delivery_longitude,
+                weight_kg=shipment.weight_kg,
+            )
+            for shipment in shipments
+        ]
+
+        plan = optimize_shipment_stops(
+            origin_latitude=request.origin_latitude,
+            origin_longitude=request.origin_longitude,
+            destination_latitude=request.destination_latitude,
+            destination_longitude=request.destination_longitude,
+            shipments=shipment_inputs,
+            vehicle_capacity_kg=vehicle.capacity_kg,
+        )
+
+        validate_route_capacity(
+            Decimal(str(plan.max_load_kg)),
+            vehicle,
+        )
+
+        route = Route(
+            origin_latitude=request.origin_latitude,
+            origin_longitude=request.origin_longitude,
+            destination_latitude=request.destination_latitude,
+            destination_longitude=request.destination_longitude,
+            distance_km=Decimal(str(plan.total_distance_km)).quantize(
+                Decimal("0.01")
+            ),
+            assigned_vehicle_id=vehicle.id,
+            assigned_driver_id=driver.id,
+            status=RouteStatus.PLANNED,
+        )
+
+        session.add(route)
+        await session.flush()
+
+        optimized_stops = []
+
+        for stop in plan.stops:
+            distance = Decimal(
+                str(stop.distance_from_previous_km)
+            ).quantize(Decimal("0.01"))
+
+            route_stop = RouteStop(
+                route_id=route.id,
+                shipment_id=stop.shipment_id,
+                sequence=stop.sequence,
+                stop_type=stop.stop_type,
+                latitude=Decimal(str(stop.latitude)),
+                longitude=Decimal(str(stop.longitude)),
+                distance_from_previous_km=distance,
+            )
+
+            session.add(route_stop)
+
+            optimized_stops.append(
+                OptimizedStopResponse(
+                    sequence=stop.sequence,
+                    shipment_id=stop.shipment_id,
+                    stop_type=stop.stop_type,
+                    latitude=Decimal(str(stop.latitude)),
+                    longitude=Decimal(str(stop.longitude)),
+                    distance_from_previous_km=distance,
+                )
+            )
+
+        for shipment in shipments:
+            shipment.route_id = route.id
+            shipment.assigned_vehicle_id = vehicle.id
+            shipment.assigned_driver_id = driver.id
+
+        vehicle.assigned_driver_id = driver.id
+        vehicle.status = VehicleStatus.ASSIGNED
+
+        await session.refresh(route)
+
+        response = RouteOptimizationResponse(
+            route=RouteResponse.model_validate(route),
+            stops=optimized_stops,
+            total_distance_km=Decimal(
+                str(plan.total_distance_km)
+            ).quantize(Decimal("0.01")),
+            max_load_kg=Decimal(str(plan.max_load_kg)),
+        )
+
+        await session.commit()
+
+        return response
+
+    except (AssignmentValidationError, ValueError) as exc:
+        await session.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        ) from exc
+
+    except Exception:
+        await session.rollback()
+        raise
