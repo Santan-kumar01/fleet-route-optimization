@@ -239,6 +239,12 @@ async def update_shipment_status(
             detail="Shipment not found",
         )
 
+    if shipment.route_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Route-assigned shipment status must be updated through route stop completion",
+        )
+
     if current_user.role == UserRole.DRIVER:
         if shipment.assigned_driver_id != current_user.id:
             raise HTTPException(
@@ -270,4 +276,5 @@ async def update_shipment_status(
     await session.refresh(shipment)
 
     return shipment
+
 

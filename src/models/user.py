@@ -1,4 +1,4 @@
-
+﻿
 from __future__ import annotations
 
 from datetime import datetime
@@ -79,3 +79,9 @@ class User(Base):
         back_populates="assigned_driver",
         passive_deletes=True,
     )
+
+    gps_locations: Mapped[list["GPSLocation"]] = relationship(
+        back_populates="driver",
+        passive_deletes=True,
+    )
+

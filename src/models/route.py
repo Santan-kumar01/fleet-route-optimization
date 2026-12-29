@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
@@ -102,6 +102,11 @@ class Route(Base):
         passive_deletes=True,
     )
 
+    gps_locations: Mapped[list["GPSLocation"]] = relationship(
+        back_populates="route",
+        passive_deletes=True,
+    )
+
     status: Mapped[RouteStatus] = mapped_column(
         SQLAlchemyEnum(
             RouteStatus,
@@ -122,4 +127,5 @@ class Route(Base):
         nullable=False,
         server_default=func.now(),
     )
+
 

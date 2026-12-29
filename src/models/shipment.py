@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
@@ -144,4 +144,11 @@ class Shipment(Base):
         nullable=False,
         server_default=func.now(),
     )
+
+
+
+
+
+
+
 

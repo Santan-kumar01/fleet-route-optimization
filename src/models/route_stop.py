@@ -1,7 +1,9 @@
-﻿from decimal import Decimal
+﻿from datetime import datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     CheckConstraint,
+    DateTime,
     ForeignKey,
     Numeric,
     String,
@@ -34,6 +36,10 @@ class RouteStop(Base):
         CheckConstraint(
             "stop_type IN ('pickup', 'delivery')",
             name="ck_route_stops_valid_type",
+        ),
+        CheckConstraint(
+            "execution_status IN ('pending', 'completed')",
+            name="ck_route_stops_valid_execution_status",
         ),
         CheckConstraint(
             "latitude >= -90 AND latitude <= 90",
@@ -70,6 +76,18 @@ class RouteStop(Base):
         nullable=False,
     )
 
+    execution_status: Mapped[str] = mapped_column(
+        String(10),
+        nullable=False,
+        default="pending",
+        server_default="pending",
+    )
+
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
     latitude: Mapped[Decimal] = mapped_column(
         Numeric(9, 6),
         nullable=False,
@@ -92,3 +110,5 @@ class RouteStop(Base):
     shipment: Mapped["Shipment"] = relationship(
         back_populates="route_stops",
     )
+
+
