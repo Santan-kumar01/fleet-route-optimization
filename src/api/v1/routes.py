@@ -1,4 +1,5 @@
-﻿from decimal import Decimal
+﻿from datetime import datetime, timezone
+from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -8,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.dependencies import get_current_user, require_roles
 from src.core.database import get_db_session
 from src.models.route import Route, RouteStatus
+from src.models.shipment import Shipment, ShipmentStatus
 from src.models.route_stop import RouteStop
+from src.models.gps_location import GPSLocation
 from src.models.user import User, UserRole
 from src.models.vehicle import Vehicle, VehicleStatus
 from src.schemas.route import (
@@ -19,6 +22,9 @@ from src.schemas.route import (
     RouteOptimizationRequest,
     RouteOptimizationResponse,
     OptimizedStopResponse,
+    RouteStopExecutionResponse,
+    GPSLocationCreate,
+    GPSLocationResponse,
 )
 from src.services.route_optimizer import calculate_distance_km
 from src.services.route_planner import (
@@ -330,7 +336,212 @@ async def update_route_status(
             detail="Invalid route status transition",
         )
 
+    if status_data.status == RouteStatus.COMPLETED:
+        result = await session.execute(
+            select(RouteStop.execution_status).where(
+                RouteStop.route_id == route_id
+            )
+        )
+        stop_statuses = result.scalars().all()
+
+        if not stop_statuses or any(
+            stop_status != "completed"
+            for stop_status in stop_statuses
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="All route stops must be completed before completing the route",
+            )
+
     route.status = status_data.status
+
+    await session.commit()
+    await session.refresh(route)
+
+    return route
+
+@router.patch(
+    "/{route_id}/stops/{stop_id}/complete",
+    response_model=RouteStopExecutionResponse,
+)
+async def complete_route_stop(
+    route_id: int,
+    stop_id: int,
+    session: DatabaseSession,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> RouteStopExecutionResponse:
+    """Complete a pickup or delivery stop on an active route."""
+
+    route = await session.get(Route, route_id)
+
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route not found",
+        )
+
+    if current_user.role == UserRole.DRIVER:
+        if route.assigned_driver_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only execute your assigned routes",
+            )
+    elif current_user.role not in (
+        UserRole.ADMIN,
+        UserRole.DISPATCHER,
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to execute this route",
+        )
+
+    if route.status != RouteStatus.IN_PROGRESS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Route must be in progress before completing stops",
+        )
+
+    stop_result = await session.execute(
+        select(RouteStop).where(
+            RouteStop.id == stop_id,
+            RouteStop.route_id == route_id,
+        )
+    )
+    stop = stop_result.scalar_one_or_none()
+
+    if stop is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route stop not found",
+        )
+
+    if stop.execution_status == "completed":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Route stop is already completed",
+        )
+
+    previous_result = await session.execute(
+        select(RouteStop.id)
+        .where(
+            RouteStop.route_id == route_id,
+            RouteStop.sequence < stop.sequence,
+            RouteStop.execution_status != "completed",
+        )
+        .limit(1)
+    )
+
+    if previous_result.scalar_one_or_none() is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Previous route stops must be completed first",
+        )
+
+    shipment = await session.get(Shipment, stop.shipment_id)
+
+    if shipment is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Shipment not found",
+        )
+
+    if stop.stop_type == "pickup":
+        if shipment.status != ShipmentStatus.PENDING:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Shipment must be pending before pickup",
+            )
+
+        shipment.status = ShipmentStatus.IN_TRANSIT
+
+    elif stop.stop_type == "delivery":
+        if shipment.status != ShipmentStatus.IN_TRANSIT:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Shipment must be in transit before delivery",
+            )
+
+        shipment.status = ShipmentStatus.DELIVERED
+
+    stop.execution_status = "completed"
+    stop.completed_at = datetime.now(timezone.utc)
+
+    await session.flush()
+
+    pending_result = await session.execute(
+        select(RouteStop.id)
+        .where(
+            RouteStop.route_id == route_id,
+            RouteStop.execution_status == "pending",
+        )
+        .limit(1)
+    )
+
+    if pending_result.scalar_one_or_none() is None:
+        route.status = RouteStatus.COMPLETED
+
+    await session.commit()
+
+    return RouteStopExecutionResponse(
+        route_id=route.id,
+        stop_id=stop.id,
+        shipment_id=shipment.id,
+        sequence=stop.sequence,
+        stop_type=stop.stop_type,
+        execution_status=stop.execution_status,
+        completed_at=stop.completed_at,
+        shipment_status=shipment.status.value,
+        route_status=route.status,
+    )
+
+@router.post(
+    "/{route_id}/start",
+    response_model=RouteResponse,
+)
+async def start_route(
+    route_id: int,
+    session: DatabaseSession,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> Route:
+    """Start an assigned route."""
+
+    route = await session.get(Route, route_id)
+
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route not found",
+        )
+
+    if current_user.role == UserRole.DRIVER:
+        if route.assigned_driver_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only start your assigned routes",
+            )
+    elif current_user.role not in (UserRole.ADMIN, UserRole.DISPATCHER):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to start this route",
+        )
+
+    if route.status != RouteStatus.PLANNED:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Only planned routes can be started",
+        )
+
+    result = await session.execute(
+        select(RouteStop.id).where(RouteStop.route_id == route_id).limit(1)
+    )
+
+    if result.scalar_one_or_none() is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Route has no stops and cannot be started",
+        )
+
+    route.status = RouteStatus.IN_PROGRESS
 
     await session.commit()
     await session.refresh(route)
@@ -474,3 +685,116 @@ async def optimize_and_assign_route(
     except Exception:
         await session.rollback()
         raise
+
+
+
+
+
+
+@router.post(
+    "/{route_id}/locations",
+    response_model=GPSLocationResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def record_gps_location(
+    route_id: int,
+    location_data: GPSLocationCreate,
+    session: DatabaseSession,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> GPSLocation:
+    """Record a GPS location for an active route."""
+
+    route = await session.get(Route, route_id)
+
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route not found",
+        )
+
+    if current_user.role == UserRole.DRIVER:
+        if route.assigned_driver_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only track your assigned routes",
+            )
+        driver_id = current_user.id
+
+    elif current_user.role in (UserRole.ADMIN, UserRole.DISPATCHER):
+        if route.assigned_driver_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Route must have an assigned driver",
+            )
+        driver_id = route.assigned_driver_id
+
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to record GPS location",
+        )
+
+    if route.status != RouteStatus.IN_PROGRESS:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="GPS tracking is allowed only for routes in progress",
+        )
+
+    gps_location = GPSLocation(
+        route_id=route.id,
+        driver_id=driver_id,
+        latitude=location_data.latitude,
+        longitude=location_data.longitude,
+        speed_kmh=location_data.speed_kmh,
+        heading=location_data.heading,
+        recorded_at=location_data.recorded_at,
+    )
+
+    session.add(gps_location)
+    await session.commit()
+    await session.refresh(gps_location)
+
+    return gps_location
+
+
+@router.get(
+    "/{route_id}/locations",
+    response_model=list[GPSLocationResponse],
+)
+async def get_route_gps_locations(
+    route_id: int,
+    session: DatabaseSession,
+    current_user: Annotated[User, Depends(get_current_user)],
+) -> list[GPSLocation]:
+    """Return GPS tracking history for a route."""
+
+    route = await session.get(Route, route_id)
+
+    if route is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Route not found",
+        )
+
+    if current_user.role == UserRole.DRIVER:
+        if route.assigned_driver_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="You can only view your assigned route tracking",
+            )
+    elif current_user.role not in (UserRole.ADMIN, UserRole.DISPATCHER):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to view GPS tracking",
+        )
+
+    result = await session.execute(
+        select(GPSLocation)
+        .where(GPSLocation.route_id == route_id)
+        .order_by(
+            GPSLocation.recorded_at.asc(),
+            GPSLocation.id.asc(),
+        )
+    )
+
+    return list(result.scalars().all())

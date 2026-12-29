@@ -133,3 +133,65 @@ class RouteOptimizationResponse(BaseModel):
     stops: list[OptimizedStopResponse]
     total_distance_km: Decimal
     max_load_kg: Decimal
+
+class RouteStopExecutionResponse(BaseModel):
+    """Schema for returning route stop execution details."""
+
+    route_id: int
+    stop_id: int
+    shipment_id: int
+    sequence: int
+    stop_type: Literal["pickup", "delivery"]
+    execution_status: Literal["pending", "completed"]
+    completed_at: datetime | None
+    shipment_status: str
+    route_status: RouteStatus
+
+
+
+
+class GPSLocationCreate(BaseModel):
+    """Schema for submitting a GPS location."""
+
+    latitude: Decimal = Field(
+        ge=-90,
+        le=90,
+        max_digits=9,
+        decimal_places=6,
+    )
+    longitude: Decimal = Field(
+        ge=-180,
+        le=180,
+        max_digits=9,
+        decimal_places=6,
+    )
+    speed_kmh: Decimal | None = Field(
+        default=None,
+        ge=0,
+        max_digits=7,
+        decimal_places=2,
+    )
+    heading: Decimal | None = Field(
+        default=None,
+        ge=0,
+        lt=360,
+        max_digits=6,
+        decimal_places=2,
+    )
+    recorded_at: datetime | None = None
+
+
+class GPSLocationResponse(BaseModel):
+    """Schema for returning GPS tracking records."""
+
+    id: int
+    route_id: int
+    driver_id: int
+    latitude: Decimal
+    longitude: Decimal
+    speed_kmh: Decimal | None
+    heading: Decimal | None
+    recorded_at: datetime
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
