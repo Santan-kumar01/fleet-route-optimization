@@ -1,6 +1,6 @@
-from functools import lru_cache
+﻿from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -26,6 +26,26 @@ class Settings(BaseSettings):
         case_sensitive=False,
         extra="ignore",
     )
+
+    @model_validator(mode="after")
+    def validate_production_settings(self):
+        if self.environment.lower() == "production":
+            if self.debug:
+                raise ValueError(
+                    "Debug mode must be disabled in production."
+                )
+
+            if (
+                len(self.jwt_secret_key) < 32
+                or self.jwt_secret_key
+                == "development-only-change-this-secret"
+            ):
+                raise ValueError(
+                    "Production JWT secret must be at least 32 characters "
+                    "and must not use the development default."
+                )
+
+        return self
 
 
 @lru_cache

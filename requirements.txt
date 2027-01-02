@@ -1,5 +1,4 @@
-
-fastapi
+﻿fastapi
 uvicorn[standard]
 sqlalchemy[asyncio]
 asyncpg
@@ -11,3 +10,4 @@ pytest
 pytest-asyncio
 httpx
 python-multipart
+slowapi

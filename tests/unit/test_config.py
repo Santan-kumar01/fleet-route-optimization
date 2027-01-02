@@ -32,3 +32,37 @@ def test_settings_singleton():
     assert first is second
 
     get_settings.cache_clear()
+import pytest
+from pydantic import ValidationError
+
+
+def test_production_rejects_debug_mode():
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            environment="production",
+            debug=True,
+            jwt_secret_key="a-secure-production-secret-key-12345",
+        )
+
+
+def test_production_rejects_weak_jwt_secret():
+    with pytest.raises(ValidationError):
+        Settings(
+            _env_file=None,
+            environment="production",
+            debug=False,
+            jwt_secret_key="weak-secret",
+        )
+
+
+def test_production_accepts_secure_configuration():
+    settings = Settings(
+        _env_file=None,
+        environment="production",
+        debug=False,
+        jwt_secret_key="a-secure-production-secret-key-12345",
+    )
+
+    assert settings.environment == "production"
+    assert settings.debug is False

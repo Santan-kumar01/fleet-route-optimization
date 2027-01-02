@@ -183,3 +183,47 @@ def test_current_user_endpoint_returns_safe_profile(app):
     assert data["is_active"] is True
     assert "hashed_password" not in data
     assert "password" not in data
+
+def test_login_rate_limit_returns_429(app, monkeypatch):
+    from src.api.v1 import auth
+    from src.core.rate_limiter import limiter
+
+    limiter.reset()
+
+    user = create_test_user()
+    session = create_mock_session(user)
+
+    async def override_db():
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_db
+
+    monkeypatch.setattr(
+        auth,
+        "verify_password",
+        lambda plain, hashed: True,
+    )
+    monkeypatch.setattr(
+        auth,
+        "create_access_token",
+        lambda subject: "test-access-token",
+    )
+
+    try:
+        with TestClient(app) as client:
+            responses = [
+                client.post(
+                    "/api/v1/auth/login",
+                    data={
+                        "username": "test@example.com",
+                        "password": "CorrectPassword123!",
+                    },
+                )
+                for _ in range(6)
+            ]
+
+        assert all(response.status_code == 200 for response in responses[:5])
+        assert responses[5].status_code == 429
+
+    finally:
+        limiter.reset()
